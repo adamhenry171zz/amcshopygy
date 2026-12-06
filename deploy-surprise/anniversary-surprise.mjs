@@ -1,5 +1,13 @@
 import crypto from 'node:crypto';
 import {getStore,getDeployStore} from '@netlify/blobs';
+import photo0 from './private-assets/encrypted-photo-0.mjs';
+import photo1 from './private-assets/encrypted-photo-1.mjs';
+import photo2 from './private-assets/encrypted-photo-2.mjs';
+import photo3 from './private-assets/encrypted-photo-3.mjs';
+import photo4 from './private-assets/encrypted-photo-4.mjs';
+import photo5 from './private-assets/encrypted-photo-5.mjs';
+import photo6 from './private-assets/encrypted-photo-6.mjs';
+import photo7 from './private-assets/encrypted-photo-7.mjs';
 const headers={'cache-control':'no-store','x-robots-tag':'noindex, nofollow, noarchive','x-content-type-options':'nosniff','referrer-policy':'no-referrer'};
 const json=(data,status=200,extra={})=>new Response(JSON.stringify(data),{status,headers:{...headers,'content-type':'application/json; charset=utf-8',...extra}});
 const cfgKey='anniversary/settings-v1',idOk=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
@@ -27,6 +35,18 @@ export default async(req,context)=>{
  if(action==='photo'&&req.method==='GET'){const id=url.searchParams.get('id');if(!cfg.published||!canView(req,cfg)||!idOk(id)||!cfg.photos.some(p=>p.id===id))return json({error:'Not found.'},404);const p=await read(store,'anniversary/photo/'+id);if(!p)return json({error:'Not found.'},404);return new Response(Buffer.from(p.data,'base64'),{headers:{...headers,'content-type':'image/webp'}})}
  if(req.method!=='POST')return json({error:'Not found.'},404);
  const raw=await req.text();if(Buffer.byteLength(raw)>1500000)return json({error:'Request too large.'},413);const b=JSON.parse(raw);
+ if(action==='admin_import'){
+  if(typeof b.key!=='string'||!/^[a-f0-9]{64}$/.test(b.key))throw Error('Invalid photo import link.');
+  const old=await store.getWithMetadata(cfgKey,{type:'json'}),current=old?.data||initial;
+  if(current.photos.length===8)return json({ok:true,alreadyImported:true,published:current.published});
+  const staged=[photo0,photo1,photo2,photo3,photo4,photo5,photo6,photo7],decoded=[];
+  try{for(const p of staged){const d=crypto.createDecipheriv('chacha20-poly1305',Buffer.from(b.key,'hex'),Buffer.from(p.nonce,'hex'),{authTagLength:16});d.setAuthTag(Buffer.from(p.tag,'hex'));const bytes=Buffer.concat([d.update(Buffer.from(p.cipher,'base64')),d.final()]);if(bytes.length>1050000||bytes.toString('ascii',0,4)!=='RIFF'||bytes.toString('ascii',8,12)!=='WEBP')throw Error('Invalid photograph.');decoded.push({id:digest(bytes),wide:p.wide,caption:p.caption,data:bytes.toString('base64')})}}catch{throw Error('Invalid photo import key.')}
+  await Promise.all(decoded.map(p=>store.setJSON('anniversary/photo/'+p.id,{data:p.data},{onlyIfNew:true})));
+  const photos=decoded.map(({id,wide,caption})=>({id,wide,caption})),published=!!(current.giftHash&&current.reward);
+  const next={...current,version:current.version+1,photos,private:false,published};
+  const saved=await store.setJSON(cfgKey,next,old?{onlyIfMatch:old.etag}:{onlyIfNew:true});if(saved?.modified===false)return json({error:'Settings changed. Refresh and reopen the import link.'},409);
+  return json({ok:true,published});
+ }
  if(action==='admin_photo'){if(b.mime!=='image/webp'||typeof b.data!=='string'||b.data.length>1400000||!/^[A-Za-z0-9+/]+={0,2}$/.test(b.data))throw Error('Invalid WebP photo.');const p=Buffer.from(b.data,'base64');if(p.length<12||p.length>1050000||p.toString('ascii',0,4)!=='RIFF'||p.toString('ascii',8,12)!=='WEBP')throw Error('Invalid WebP photo.');const id=digest(p);await store.setJSON('anniversary/photo/'+id,{data:p.toString('base64')},{onlyIfNew:true});return json({id},201)}
  if(action==='admin_save'){
   const old=await store.getWithMetadata(cfgKey,{type:'json'}),current=old?.data||initial;if(b.version!==current.version)return json({error:'Settings changed. Reload and try again.'},409);
