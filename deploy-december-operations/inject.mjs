@@ -42,6 +42,7 @@ function transformPage(html,name){
   html=html.replace(/<p data-arrival-note>[\s\S]*?<\/p>/i,'<p data-arrival-note>The normal estimate is adjusted for the December 5 shipment cycle. <a href="/announcement">See the shipment update.</a></p>');
  }
  if(!html.includes("/assets/december-operations.css"))html=html.replace(/<\/head>/i,'<link rel="stylesheet" href="/assets/december-operations.css"></head>');
+ if((name==="announcement.html"||html.includes('id="amc-dec-shipment"'))&&!html.includes("/assets/december-live.js"))html=html.replace(/<\/body>/i,'<script src="/assets/december-live.js" defer></script></body>');
  return html;
 }
 function estimateArrival(delivered,time){
@@ -87,14 +88,39 @@ function cleanSitemap(text){
  if(!/<\/urlset>/i.test(text))throw Error("Sitemap closing element missing");
  return text.replace(/<\/urlset>/i,"<url><loc>https://amcshopping.com/announcement</loc><lastmod>2026-12-09</lastmod></url>\n</urlset>");
 }
-export {transformPage,estimateArrival,cleanRedirects,cleanSitemap};
+function selectCurrentAnnouncement(items){
+ if(!Array.isArray(items))return null;
+ const valid=items.filter(x=>x&&typeof x.title==="string"&&typeof x.body==="string"&&x.title.trim()&&x.body.trim()&&/^\d{4}-\d{2}-\d{2}$/.test(x.publishDate||"")&&x.publishDate>"2026-12-09"&&!/\b(?:black friday|mega sale|giveaway|flash sale|% off|promotion|promo code)\b/i.test(x.title+" "+x.body));
+ return valid.sort((a,b)=>b.publishDate.localeCompare(a.publishDate))[0]||null;
+}
+function bindLiveAnnouncement(){
+ const panel=document.querySelector(".amc-dec-panel"),banner=document.getElementById("amc-dec-shipment");
+ if(!panel&&!banner)return;
+ fetch("/.netlify/functions/henry-announcements",{cache:"no-store"}).then(r=>{if(!r.ok)throw Error("Announcement fetch failed");return r.json()}).then(data=>{
+  const item=selectCurrentAnnouncement(data.items);if(!item)return;
+  if(banner){
+   banner.querySelector("strong").textContent=item.title;
+   banner.querySelector("span").textContent="AMC Shopping update · "+item.publishDate;
+  }
+  if(panel){
+   const date=document.createElement("p");date.className="amc-dec-kicker";date.textContent="AMC SHOPPING · "+item.publishDate;
+   const title=document.createElement("h1");title.textContent=item.title;
+   const body=document.createElement("p");body.style.whiteSpace="pre-wrap";body.textContent=item.body;
+   const actions=panel.querySelector(".amc-dec-actions");
+   panel.replaceChildren(date,title,body);
+   if(actions)panel.append(actions);
+  }
+ }).catch(()=>{});
+}
+export {transformPage,estimateArrival,cleanRedirects,cleanSitemap,selectCurrentAnnouncement};
 
 export function apply(site){
  const assets=path.join(site,'assets');fs.mkdirSync(assets,{recursive:true});
  for(const name of publicPages){const file=path.join(site,name);if(!fs.existsSync(file))throw Error('Expected public page missing: '+name);const html=transformPage(fs.readFileSync(file,'utf8'),name);fs.writeFileSync(file,html);}
  for(const name of ['black-friday.html','mega-sale.html'])fs.rmSync(path.join(site,name),{force:true});
  fs.writeFileSync(path.join(assets,'december-operations.css'),css);
- fs.writeFileSync(path.join(assets,'arrival-estimator.js'),'('+estimateArrival.toString()+');\n'+estimateArrival.toString()+'\n('+bindEstimator.toString()+')();\n');
+ fs.writeFileSync(path.join(assets,'december-live.js'),selectCurrentAnnouncement.toString()+'\n('+bindLiveAnnouncement.toString()+')();\n');
+ fs.writeFileSync(path.join(assets,'arrival-estimator.js'),estimateArrival.toString()+'\n('+bindEstimator.toString()+')();\n');
  const redirects=path.join(site,'_redirects');fs.writeFileSync(redirects,cleanRedirects(fs.readFileSync(redirects,'utf8')));
  const sitemap=path.join(site,'sitemap.xml');fs.writeFileSync(sitemap,cleanSitemap(fs.readFileSync(sitemap,'utf8')));
  for(const name of publicPages){const html=fs.readFileSync(path.join(site,name),'utf8');if(/data-amc-bf|data-mega-clock|amc-bf-current-announcement|Black Friday Shipping Giveaway|BLACK FRIDAY MEGA SALE|Revised arrival: Thursday, November 12/i.test(html))throw Error('Expired campaign remains in '+name);if(/<header\b/i.test(html)&&!html.includes('CHRISTMAS WITH AMC'))throw Error('Christmas ribbon missing: '+name);}
