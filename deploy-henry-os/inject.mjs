@@ -22,8 +22,15 @@ for(const name of ['henry-fragrance-logic.mjs'])
 let fragranceFn=fs.readFileSync(new URL('../henry-os/functions/henry-fragrance.mjs',import.meta.url),'utf8');
 fragranceFn=fragranceFn.replace("'./henry-fragrance-logic.mjs'","'../henry-fragrance-lib/henry-fragrance-logic.mjs'");
 fs.writeFileSync(path.join(fnDir,'henry-fragrance.mjs'),fragranceFn);
-fs.copyFileSync(new URL('../henry-os/functions/henry-amc.mjs',import.meta.url),path.join(fnDir,'henry-amc-core.mjs'));
+const invoiceLibraryDir=path.resolve(site,'../netlify/henry-invoice-lib');
+fs.mkdirSync(invoiceLibraryDir,{recursive:true});
+fs.copyFileSync(new URL('../henry-os/functions/invoice-workflow.js',import.meta.url),path.join(invoiceLibraryDir,'invoice-workflow.js'));
+for(const [source,target] of [['henry-amc.mjs','henry-amc-core.mjs'],['henry-invoice-batch.mjs','henry-invoice-batch.mjs']]){
+  const code=fs.readFileSync(new URL('../henry-os/functions/'+source,import.meta.url),'utf8').replace("'./invoice-workflow.js'","'../henry-invoice-lib/invoice-workflow.js'");
+  fs.writeFileSync(path.join(fnDir,target),code);
+}
 fs.copyFileSync(new URL('../henry-os/functions/henry-amc-wrapper.mjs',import.meta.url),path.join(fnDir,'henry-amc.mjs'));
+fs.copyFileSync(new URL('../henry-os/functions/invoice-workflow.js',import.meta.url),path.join(dest,'invoice-workflow.js'));
 const financeLibraryDir=path.resolve(site,'../netlify/henry-finance-lib');
 fs.mkdirSync(financeLibraryDir,{recursive:true});
 fs.copyFileSync(new URL('../henry-os/functions/henry-finance-logic.mjs',import.meta.url),path.join(financeLibraryDir,'henry-finance-logic.mjs'));

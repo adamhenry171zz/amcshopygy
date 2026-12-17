@@ -29,7 +29,7 @@
       localStorage.setItem(BATCH_KEY,JSON.stringify({stamp,batchId,invoiceNos:ids}));
       verify.className='statusLine good';
       verify.textContent=`Verified in HENRY OS: ${ids.join(', ')}. The main dashboard will refresh automatically.`;
-      const link=banner.querySelector('a[href^="/admin/"]');if(link)link.href=`/admin/?sync=${stamp}`;
+      const link=banner.querySelector('a[href^="/admin/"]');if(link)link.href=`/admin/?view=invoices&sync=${stamp}`;
     }catch(e){
       verify.className='statusLine bad';
       verify.textContent=e.message||'The batch could not be verified in HENRY OS.';

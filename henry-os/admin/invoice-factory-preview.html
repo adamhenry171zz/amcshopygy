@@ -9,9 +9,10 @@
 <link rel="stylesheet" href="/admin/invoice-factory-preview.css?v=20261118a">
 <link rel="stylesheet" href="/admin/invoice-factory-workspace.css">
 <link rel="stylesheet" href="/admin/invoice-factory-fixes.css?v=20261118a">
+<script src="/admin/invoice-workflow.js?v=20261216" defer></script>
 <script src="/admin/invoice-pdf.js?v=20261118a" defer></script>
-<script src="/admin/invoice-factory-preview.js?v=20261118a" defer></script>
-<script src="/admin/invoice-factory-handoff.js" defer></script>
+<script src="/admin/invoice-factory-preview.js?v=20261216" defer></script>
+<script src="/admin/invoice-factory-handoff.js?v=20261216" defer></script>
 </head>
 <body>
 <header class="factoryTop noPrint">
@@ -85,7 +86,7 @@
     <section id="invoicePreview" class="invoicePreview"></section>
 
     <section class="commitBar workCard">
-      <div><span class="step">STEP 5</span><h2>Generate & pass to HENRY OS</h2><p>Saving creates draft invoices, customers and package records. Download the saved PDF, then use the HENRY OS Invoices screen to prepare WhatsApp dispatch and confirm sent. Reusing a Batch ID will not duplicate the batch.</p></div>
+      <div><span class="step">STEP 5</span><h2>Generate & pass to HENRY OS</h2><p>Saving creates draft invoices, customers and package records. Open the HENRY OS Invoices screen to download the PDF and launch WhatsApp in one click, then mark it sent. Existing customer numbers will be reused when they match securely. Reusing a Batch ID will not duplicate the batch.</p></div>
       <div class="commitActions"><button id="downloadSavedBtn" class="primaryBtn" type="button" disabled>Download selected saved PDF</button><button id="printSelectedBtn" class="outlineBtn" type="button">Print selected / Save PDF</button><button id="printAllBtn" class="outlineBtn" type="button">Print whole batch / Save PDF</button><button id="commitBtn" class="primaryBtn" type="button">Generate & Save to HENRY OS →</button></div>
       <div id="commitStatus" class="statusLine" role="status" aria-live="polite"></div>
     </section>

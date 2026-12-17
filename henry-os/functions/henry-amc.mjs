@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getStore } from '@netlify/blobs';
+import workflow from './invoice-workflow.js';
 
 const TYPES = new Set(['customers','packages','deliveries','invoices','payments','streaming','streaming_services','inquiries','tasks','announcements','expenses']);
 const FIELDS = {
@@ -231,10 +232,13 @@ export default async(req,context)=>{
       const memberInvoice=old.invoiceSnapshot?.customerType==='member'||/^MC\d+/i.test(String(old.invoiceNo||''));
       if(memberInvoice&&!Number.isFinite(Number(old.invoiceSnapshot?.calculation?.memberLb)))
         return json({error:'This member draft has not been checked against the monthly allowance. Open HENRY OS Members Club and reprice the unsent invoice before dispatch.'},409);
-      const phone=clean(body.whatsapp||old.whatsapp,80);
-      const digits=phone.replace(/\D/g,'');
-      if(!digits||digits.length<7||digits.length>15)return json({error:'Enter a valid WhatsApp number, including country code if outside Guyana.'},400);
-      next.whatsapp=phone;
+      const [customers,mailboxes]=await Promise.all([readType(store,'customers'),readMailboxes()]);
+      const contact=workflow.contact(old,customers,mailboxes);
+      const phone=body.whatsappConfirmed===true?workflow.phone(body.whatsapp):contact.phone;
+      if(!phone)return json({error:'Missing or conflicting WhatsApp number. Refresh and confirm the recipient before dispatch.'},409);
+      if(body.expectedPhone&&workflow.phone(body.expectedPhone)!==phone)return json({error:'The customer number changed. Refresh the invoice and verify the recipient before dispatch.'},409);
+      next.whatsapp='+'+phone;
+      if(contact.customer?.id)next.customerId=contact.customer.id;
       if(!old.dispatchPreparedAt){next.dueDate=fiveDays;next.dispatchPreparedAt=now;}
       if(!next.dueDate)next.dueDate=fiveDays;
     }else{
@@ -243,13 +247,21 @@ export default async(req,context)=>{
       next.status='sent';next.sentAt=now;next.dueDate=old.dueDate||fiveDays;
     }
     await store.setJSON('invoices/'+id,next);
+    // A confirmed missing number can be reused next week. Never overwrite an existing contact.
+    if(command==='prepare'&&next.customerId){
+      const customer=await store.get('customers/'+next.customerId,{type:'json'});
+      if(customer&&!String(customer.whatsapp||'').trim()){
+        await store.setJSON('customers/'+next.customerId,{...customer,whatsapp:next.whatsapp,updatedAt:now});
+      }
+    }
     return json({item:next});
   }
 
   if(action==='save'&&req.method==='POST'){
     let body;try{body=await req.json()}catch{return json({error:'Invalid JSON'},400)}
     const type=clean(body.type,40);if(!TYPES.has(type))return json({error:'Invalid type'},400);
-    const now=new Date().toISOString();const id=clean(body.id,80)||crypto.randomUUID();
+    const now=new Date().toISOString();const id=clean(body.id,type==='invoices'?220:80)||crypto.randomUUID();
+    if(type==='invoices'&&!/^[a-zA-Z0-9_-]+$/.test(id))return json({error:'Invalid invoice ID'},400);
     const existing=await store.get(`${type}/${id}`,{type:'json'}).catch(()=>null);
     const cleaned=cleanRecord(type,body.record);
     if(type==='streaming'&&(!cleaned.service||cleaned.service.length>80))
@@ -293,6 +305,10 @@ export default async(req,context)=>{
     const record=(type==='streaming'||type==='invoices')
       ?{...existing,id,type,...cleaned,createdAt:existing?.createdAt||now,updatedAt:now}
       :{id,type,...cleaned,createdAt:existing?.createdAt||now,updatedAt:now};
+    if(type==='invoices'&&existing&&String(existing.customer||'').trim().toLowerCase()!==String(record.customer||'').trim().toLowerCase()){
+      delete record.customerId;
+      record.recipientReviewRequired=true;
+    }
     if(type==='invoices'&&!existing){
       const design=await store.get(INVOICE_DESIGN_KEY,{type:'json'}).catch(()=>null);
       record.invoiceSnapshot={design:design?normalizeInvoiceDesign(design):INVOICE_DESIGN_DEFAULTS};

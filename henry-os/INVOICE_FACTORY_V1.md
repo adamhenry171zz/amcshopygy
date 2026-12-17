@@ -46,6 +46,6 @@ Use this format when extracting shipment labels in another ChatGPT conversation.
 - Preserve `sourceWeight` exactly as shown on the label when available.
 - Convert the shipment weight to pounds in `weightLb` and preserve up to 4 decimal places.
 - Multiple photos of the same tracking label are one package, not multiple packages.
-- Do not mark invoices paid in import data. Invoice Factory creates new invoices as outstanding/sent; payments are recorded separately in HENRY OS.
+- Do not mark invoices paid in import data. Invoice Factory creates new invoices as drafts, never sent or paid. Existing customers are matched by mailbox or unique exact name. If no WhatsApp is supplied, the saved customer/mailbox contact is reused when unambiguous. In Invoices, use Prepare & open WhatsApp, attach the downloaded PDF, then Mark as sent. Payments are recorded separately in HENRY OS.
 - `adjustment` is for a manually reviewed special/oversized charge. Add an explanation in `notes` whenever it is non-zero.
 - Use a new `batchId` for genuinely different shipment batches. Reusing the same Batch ID is intentionally idempotent and will not create duplicates.

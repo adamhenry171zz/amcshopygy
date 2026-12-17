@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getStore } from '@netlify/blobs';
+import workflow from './invoice-workflow.js';
 import { approvedCreditLb,usageBefore,applyQuota,memberForCustomer } from './henry-membership-pricing.mjs';
 
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'}});
@@ -94,13 +95,22 @@ export default async (req,context)=>{
     const [existingInvoices,existingCustomers,existingPackages]=await Promise.all([readType(store,'invoices'),readType(store,'customers'),readType(store,'packages')]);
     const existingTracking=new Map(existingPackages.filter(p=>p.tracking).map(p=>[String(p.tracking).trim().toUpperCase(),p]));
     for(const c of canonical.customers)for(const p of c.packages){const found=existingTracking.get(p.tracking.toUpperCase());if(found)return json({error:`Tracking number already exists in HENRY OS: ${p.tracking}`,tracking:p.tracking,existingCustomer:found.customer||''},409)}
+    for(const c of canonical.customers){
+      const match=workflow.matchCustomer(c,existingCustomers);
+      if(match.ambiguous)return json({error:`${c.name}: multiple or conflicting customer records. Confirm a unique mailbox code before saving.`},409);
+      if(match.customer&&workflow.phone(c.whatsapp)&&workflow.phone(match.customer.whatsapp)&&workflow.phone(c.whatsapp)!==workflow.phone(match.customer.whatsapp))
+        return json({error:`${c.name}: the imported WhatsApp differs from the customer directory. Review the directory contact before saving.`},409);
+    }
     const normalNo=nextNumber(existingInvoices,'INV',4),memberNo=nextNumber(existingInvoices,'MC',4);
     plan=canonical.customers.map((c,index)=>{
       const member=isMember(c.customerType);const invoiceNo=member?memberNo():normalNo();
-      const existing=existingCustomers.find(x=>(c.mailboxCode&&String(x.mailboxCode||'').trim().toUpperCase()===c.mailboxCode.toUpperCase())||(String(x.name||'').trim().toLowerCase()===c.name.toLowerCase()&&(!c.whatsapp||!x.whatsapp||String(x.whatsapp).trim()===c.whatsapp)));
-      const customerId=existing?.id||`factory-customer-${safeId(c.mailboxCode||c.name)||hash(c.name).slice(0,14)}`;
+      const existing=workflow.matchCustomer(c,existingCustomers).customer;
+      let customerId=existing?.id||`factory-customer-${safeId(c.mailboxCode||c.name)||hash(c.name).slice(0,14)}`;
+      // A normalized-name collision must never overwrite a different existing customer.
+      if(!existing&&existingCustomers.some(x=>x.id===customerId))customerId+='-'+hash(JSON.stringify([c.name,c.mailboxCode,c.whatsapp])).slice(0,12);
       return {index,invoiceNo,invoiceId:`factory-${batchKey}-${invoiceNo.toLowerCase()}`,customerId,existingCustomerId:existing?.id||'',packageIds:c.packages.map(p=>`factory-package-${hash(`${batchKey}|${p.tracking.toUpperCase()}`).slice(0,24)}`)};
     });
+    if(new Set(plan.map(x=>x.customerId)).size!==plan.length)return json({error:'Multiple rows resolve to the same customer. Combine their packages before saving.'},409);
     marker={id:batchKey,type:'invoice_batch',status:'pending',done:false,inputHash,invoiceDate,design,plan,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
     await store.setJSON(markerKey,marker);
   }
@@ -120,6 +130,7 @@ export default async (req,context)=>{
     if(!matched)return json({error:`${customer.name}: Members Club account not uniquely matched. Confirm the customer mailbox in HENRY OS before generating this invoice.`},409);
     resolved.set(item.invoiceId,matched);
   }
+  const mailboxRows=await readType(getStore('amc-mailboxes'),'mailboxes');
   const now=new Date().toISOString();const results=[];
   for(const item of plan){
     const c=canonical.customers[item.index];let calc=calculateCustomer(c);
@@ -137,17 +148,19 @@ export default async (req,context)=>{
     const trackingList=c.packages.map(p=>p.tracking).join('; ');
     const oldCustomer=await store.get(`customers/${item.customerId}`,{type:'json'}).catch(()=>null);
     const customerNotes=[clean(oldCustomer?.notes,3500),c.notes,`${calc.member?'AMC Members Club':'Regular AMC'} customer updated by Invoice Factory batch ${batchKey} on ${invoiceDate}.`].filter(Boolean).join(' ').slice(0,4000);
-    const customerRecord={id:item.customerId,type:'customers',name:c.name,whatsapp:c.whatsapp||oldCustomer?.whatsapp||'',email:oldCustomer?.email||'',mailboxCode:c.mailboxCode||oldCustomer?.mailboxCode||'',address:oldCustomer?.address||'',status:oldCustomer?.status||'active',source:oldCustomer?.source||'manual',notes:customerNotes,createdAt:oldCustomer?.createdAt||now,updatedAt:now};
+    const known=workflow.contact(c,oldCustomer?[oldCustomer]:[],mailboxRows);
+    const savedPhone=c.whatsapp||oldCustomer?.whatsapp||(known.phone?'+'+known.phone:'');
+    const customerRecord={id:item.customerId,type:'customers',name:c.name,whatsapp:savedPhone,email:oldCustomer?.email||'',mailboxCode:c.mailboxCode||oldCustomer?.mailboxCode||'',address:oldCustomer?.address||'',status:oldCustomer?.status||'active',source:oldCustomer?.source||'manual',notes:customerNotes,createdAt:oldCustomer?.createdAt||now,updatedAt:now};
     await store.setJSON(`customers/${item.customerId}`,customerRecord);
 
     const adjustmentText=calc.adjustment?` Manual adjustment: GYD $${calc.adjustment.toFixed(2)}.`:'';
     const invoiceNotes=`Invoice Factory batch ${batchKey}. Invoice date: ${invoiceDate}. ${c.mailboxCode?`Mailbox: ${c.mailboxCode}. `:''}${calc.member?'AMC Members Club pricing applied; package fees waived.':'Regular AMC customer; package fee GYD $0.'} Combined weight: ${calc.weight.toFixed(4)} lb. Billing: ${calc.rateLabel}.${adjustmentText} Tracking: ${trackingList}`.slice(0,4000);
-    const invoiceRecord={id:item.invoiceId,type:'invoices',invoiceNo:item.invoiceNo,customer:c.name,whatsapp:customerRecord.whatsapp,amount:calc.total.toFixed(2),balance:calc.total.toFixed(2),status:'draft',invoiceDate,dueDate,sentAt:'',dispatchPreparedAt:'',invoiceSnapshot:{design,mailboxCode:c.mailboxCode||customerRecord.mailboxCode,customerType:calc.member?'member':'regular',packages:c.packages,calculation:calc},description:`${calc.member?'Members Club Shipping Invoice':'Shipping Invoice'} · ${c.packages.length} package${c.packages.length===1?'':'s'} · ${calc.weight.toFixed(4)} lb`,notes:invoiceNotes,createdAt:now,updatedAt:now};
+    const invoiceRecord={id:item.invoiceId,type:'invoices',invoiceNo:item.invoiceNo,customer:c.name,customerId:item.customerId,whatsapp:customerRecord.whatsapp,amount:calc.total.toFixed(2),balance:calc.total.toFixed(2),status:'draft',invoiceDate,dueDate,sentAt:'',dispatchPreparedAt:'',invoiceSnapshot:{design,mailboxCode:c.mailboxCode||customerRecord.mailboxCode,customerType:calc.member?'member':'regular',packages:c.packages,calculation:calc},description:`${calc.member?'Members Club Shipping Invoice':'Shipping Invoice'} · ${c.packages.length} package${c.packages.length===1?'':'s'} · ${calc.weight.toFixed(4)} lb`,notes:invoiceNotes,createdAt:now,updatedAt:now};
     await store.setJSON(`invoices/${item.invoiceId}`,invoiceRecord);
 
     for(let pIndex=0;pIndex<c.packages.length;pIndex++){
       const p=c.packages[pIndex];const packageId=item.packageIds[pIndex];
-      const packageRecord={id:packageId,type:'packages',customer:c.name,whatsapp:c.whatsapp,tracking:p.tracking,carrier:p.carrier||p.ref||'',weight:round4(p.weightLb).toFixed(4),packageCount:'1',status:p.status||'ready',arrivalDate:invoiceDate,amountDue:'',notes:`Invoice ${item.invoiceNo}. Invoice Factory batch ${batchKey}.${p.sourceWeight?` Source weight: ${p.sourceWeight}.`:''}${p.ref?` Ref: ${p.ref}.`:''}`.slice(0,4000),createdAt:now,updatedAt:now};
+      const packageRecord={id:packageId,type:'packages',customer:c.name,whatsapp:customerRecord.whatsapp,tracking:p.tracking,carrier:p.carrier||p.ref||'',weight:round4(p.weightLb).toFixed(4),packageCount:'1',status:p.status||'ready',arrivalDate:invoiceDate,amountDue:'',notes:`Invoice ${item.invoiceNo}. Invoice Factory batch ${batchKey}.${p.sourceWeight?` Source weight: ${p.sourceWeight}.`:''}${p.ref?` Ref: ${p.ref}.`:''}`.slice(0,4000),createdAt:now,updatedAt:now};
       await store.setJSON(`packages/${packageId}`,packageRecord);
     }
     results.push({design,calculation:calc,invoiceNo:item.invoiceNo,invoiceId:item.invoiceId,invoiceDate,dueDate,status:'draft',whatsapp:customerRecord.whatsapp,customer:c.name,customerId:item.customerId,customerType:calc.member?'member':'regular',amount:calc.total.toFixed(2),weight:calc.weight.toFixed(4),standardEquivalent:calc.standardEquivalent.toFixed(2),savings:calc.member?round2(calc.standardEquivalent-calc.total).toFixed(2):'0.00',packageCount:c.packages.length,packageIds:item.packageIds});
