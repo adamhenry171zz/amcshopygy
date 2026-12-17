@@ -11,3 +11,24 @@
 .member-collected-line.member-collected-total{border-bottom:0;border-top:1px solid #416684;margin-top:7px;color:#e8f7ff;font-weight:850}
 .member-collected-line.member-collected-total strong{color:#55d8ff}
 @media(max-width:550px){.member-collected-line{gap:8px;flex-wrap:wrap}.member-collected-line strong{margin-left:auto}}
+
+/* Invoice dispatch and receivables workspace. */
+.invoice-intro p{margin:.4rem 0 .8rem}
+.invoice-intro .table-btn{margin-right:.5rem}
+.invoice-status-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin:14px 0 18px}
+.invoice-status-card{background:#101e32;border:1px solid #30445e;color:#eef5ff;border-radius:12px;padding:14px;text-align:left;display:flex;flex-direction:column;gap:7px;cursor:pointer}
+.invoice-status-card span{color:#adbed3;font-size:.82rem;font-weight:600}
+.invoice-status-card strong{font-size:1.55rem;line-height:1}
+.invoice-status-card small{font-size:.75rem;color:#bed6eb;overflow-wrap:anywhere}
+.invoice-status-card.selected{border-color:#65b6ff;box-shadow:inset 0 0 0 1px #65b6ff;background:#153350}
+.invoice-status-card[data-invoice-filter="overdue"] strong{color:#ff9d9d}
+.invoice-status-card[data-invoice-filter="paid"] strong{color:#80e0ae}
+.invoice-filter{border:1px solid #30445e;background:#101e32;color:#eef5ff;border-radius:9px;padding:9px 12px}
+.invoice-table .invoice-sub{display:block;color:#aebed0;font-size:.75rem;margin-top:5px;white-space:nowrap}
+.invoice-table .invoice-contact-warning{color:#f6c780}
+.invoice-row-actions{min-width:190px;max-width:240px;flex-wrap:wrap}
+.invoice-send-btn{background:#12533e!important;border-color:#27855f!important;color:#edfdf4!important;font-weight:700}
+.invoice-send-btn:disabled{opacity:.5;cursor:wait}
+#invoice-fallback[hidden]{display:none}
+@media(max-width:1150px){.invoice-status-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:520px){.invoice-status-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.invoice-status-card{padding:11px}}
