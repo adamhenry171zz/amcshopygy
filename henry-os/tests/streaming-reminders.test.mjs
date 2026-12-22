@@ -29,7 +29,7 @@ function browserSuite(records,logs=[],today='2026-11-05'){
 }
 const s=(id,date,overrides={})=>({
  id,customer:'Customer '+id,whatsapp:'5926123000',service:'Netflix',plan:'Premium',
- dueDate:date,amount:'5000',status:'active',category:date<'2026-11-05'?'past_date':
+ dueDate:date,amount:'5000',status:'active',customerStatus:'active',category:date<'2026-11-05'?'past_date':
  date==='2026-11-05'?'due_today':'upcoming',
  stage:date<'2026-11-05'?'follow_up':date==='2026-11-05'?'due_today':'upcoming',...overrides
 });
@@ -73,12 +73,13 @@ test('all date filters: today, tomorrow, next 3, next 7, overdue, exact, inclusi
 
 test('status and phone safeguards exclude prior reminders, missing numbers and inactive accounts',()=>{
  const rows=[s('a','2026-11-05'),s('b','2026-11-05',{whatsapp:''}),
-  s('c','2026-11-05',{status:'paused',category:'inactive',stage:''}),
+  s('c','2026-11-05',{status:'paused',customerStatus:'inactive',category:'inactive',stage:''}),
   s('d','2026-11-05')];
  const logs=[{subscriptionId:'d',dueDate:'2026-11-05',stage:'due_today',sentAt:'2026-11-05T10:00:00Z'}];
  const h=browserSuite(rows,logs);
  assert.deepEqual(h.filteredRows().map(x=>x.id),['a']);
- h.state.statusFilter='attention';assert.deepEqual(h.filteredRows().map(x=>x.id),['b','c']);
+ h.state.statusFilter='attention';assert.deepEqual(h.filteredRows().map(x=>x.id),['b']);
+ h.state.lifecycleFilter='all';assert.deepEqual(h.filteredRows().map(x=>x.id),['b','c']);
  h.state.statusFilter='sent';assert.deepEqual(h.filteredRows().map(x=>x.id),['d']);
  h.state.statusFilter='all';assert.equal(h.filteredRows().length,4);
  assert.equal(h.canPrepare(rows[0]),true);
@@ -114,8 +115,10 @@ test('prior cycle message requires explicitly-approved follow-up before next-sta
 
 test('admin deployment preserves prior customer records and does not automatically send WhatsApp',()=>{
  assert.ok(backend.includes("getStore('henry-amc')"));
- assert.ok(backend.includes("readAll(source,'streaming/')"));
- assert.ok(!backend.includes('source.setJSON('));
+ assert.ok(backend.includes("readStrict(source,'streaming/')"));
+ for(const part of [backend.slice(backend.indexOf("if(action==='overview'"),backend.indexOf("if(action==='set_customer_status'")),backend.slice(backend.indexOf("if(action==='mark_sent'"))]){
+  assert.ok(part.length>100&&!part.includes('source.setJSON('));
+ }
  assert.ok(!backend.includes('source.delete('));
  assert.ok(backend.includes("getStore('henry-streaming-reminders')"));
  assert.ok(backend.includes("context?.deploy?.context!=='production'"));
@@ -129,7 +132,7 @@ test('admin deployment preserves prior customer records and does not automatical
  assert.ok(page.includes('Date range'));
  assert.ok(page.includes('Multiple chosen dates'));
  assert.ok(page.includes('select-visible'));
- assert.ok(index.includes('href="/admin/streaming-reminders.html"'));
+ assert.match(index,/href="\/admin\/streaming-reminders\.html(?:\?v=\w+)?"/);
  for(const filename of ['streaming-reminders.html','streaming-reminders.js','streaming-reminders.css','henry-streaming-reminders.mjs'])
   assert.ok(deploy.includes("'"+filename+"'"));
 });

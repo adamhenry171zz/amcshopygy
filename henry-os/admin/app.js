@@ -89,6 +89,117 @@ async function invoiceSend(id){const r=invoiceById(id);if(!r)return;const d=invo
 }
 async function resetTodayInvoices(){if(!confirm('Restore all factory invoices created today that were incorrectly marked Sent without a due date? Only continue if none of those invoices were actually sent.'))return;try{const result=await amcApi('invoice_dispatch','POST',{command:'reset_today',confirmed:true});await loadData();toast(result.count+' invoices restored to draft.')}catch(e){toast(e.message,true)}}
 
+// Streaming uses the owner-only reminder overview, keyed by subscription ID.
+let streamRequest=0;
+const streamDefaults=()=>({service:'',payment:'',lifecycle:'',date:'',order:'latest',search:''});
+let streamFilters=streamDefaults();
+const serviceKey=s=>String(s.service||'').trim().toLowerCase();
+function streamStatus(s,now){
+ if(s.customerStatus!=='active')return '';
+ if(!s.dueDate)return 'Review';
+ if(s.owingConfirmed&&num(s.amount)>0)return s.dueDate<now?'Overdue':'Owing';
+ if(s.lastPayment?.nextDueDate===s.dueDate&&s.dueDate>now)return 'Paid';
+ return 'Review';
+}
+function streamView(data,f){
+ const now=data.today, end=new Date(Date.parse(now+'T12:00:00Z')+6*86400000).toISOString().slice(0,10);
+ const q=f.search.trim().toLowerCase(),digits=q.replace(/\D/g,'');
+ const rows=data.subscriptions.filter(s=>{
+  if(f.service&&serviceKey(s)!==f.service)return false;
+  if(f.lifecycle&&s.customerStatus!==f.lifecycle)return false;
+  if(q&&![s.customer,s.service,s.plan,s.whatsapp].some(v=>String(v||'').toLowerCase().includes(q))&&
+   !(/^[+()\d\s-]+$/.test(q)&&digits&&String(s.whatsapp||'').replace(/\D/g,'').includes(digits)))return false;
+  const status=streamStatus(s,now);
+  if(f.payment&&status!==f.payment)return false;
+  if(!f.date)return true;
+  if(f.date==='missing')return !s.dueDate;
+  if(!s.dueDate)return false;
+  if(f.date==='today')return s.dueDate===now;
+  if(f.date==='past')return s.dueDate<now;
+  return s.dueDate>=now&&s.dueDate<=end;
+ }).sort((a,b)=>(f.order==='latest'?String(b.revision||'').localeCompare(String(a.revision||'')):
+  f.order==='due'?String(a.dueDate||'9999').localeCompare(String(b.dueDate||'9999')):0)||
+  String(a.customer).localeCompare(String(b.customer))||a.id.localeCompare(b.id));
+ const active=rows.filter(s=>s.customerStatus==='active');
+ const confirmed=active.filter(s=>['Owing','Overdue'].includes(streamStatus(s,now)));
+ return {rows,active:active.length,outstanding:confirmed.reduce((total,s)=>total+num(s.amount),0),
+  overdue:confirmed.filter(s=>s.dueDate<now).length,
+  upcoming:active.filter(s=>s.dueDate>=now&&s.dueDate<=end).length};
+}
+function streamResults(data,f){
+ const {rows,active,outstanding,overdue,upcoming}=streamView(data,f);
+ const stat=(title,value)=>'<div class="kpi"><small>'+title+'</small><strong>'+esc(value)+'</strong></div>';
+ const action=(s,mode,label)=>'<a class="table-btn" href="/admin/streaming-reminders.html?view=customers#'+
+  esc(new URLSearchParams({id:s.id,mode,revision:s.revision||''}).toString())+'">'+label+'</a>';
+ const cell=(title,value)=>'<td data-label="'+title+'">'+value+'</td>';
+ const table=rows.map(s=>{
+  const pay=streamStatus(s,data.today),isActive=s.customerStatus==='active';
+  const due=s.dueDate?(s.dueDate<data.today?'Past date':s.dueDate===data.today?'Today':''):'Date needed';
+  const sent=data.logs.some(l=>l.subscriptionId===s.id&&l.dueDate===s.dueDate&&l.stage===s.stage);
+  const tone={Overdue:'bad',Owing:'warn',Paid:'good',Review:''}[pay]||'';
+  const phone=String(s.whatsapp||'').replace(/\D/g,'');
+  const ready=s.stage&&/^(6\d{6}|\d{10,15})$/.test(phone);
+  return '<tr>'+cell('Customer','<b>'+esc(s.customer||'Unnamed customer')+'</b><small>'+esc(s.whatsapp||'No phone')+'</small>')+
+   cell('Service',esc(s.service)+'<small>'+esc(s.plan||'No plan')+'</small>')+
+   cell('Status',isActive?'<span class="badge '+tone+'">'+pay+'</span>':'<span class="badge">'+esc(s.customerStatus)+'</span>')+
+   cell('Due date',dateLabel(s.dueDate)+(isActive&&due?'<small class="stream-due">'+due+'</small>':''))+
+   cell('Price',num(s.amount)>0?money(num(s.amount)):'—')+
+   cell('Last paid',dateLabel(s.lastPayment?.paidOn))+
+   cell('Actions','<div class="row-actions">'+action(s,'details','Edit')+(isActive?action(s,'payment','Record payment')+
+    (sent?'<span class="badge good">Reminded</span>':ready?action(s,'reminder','WhatsApp'):'<small>Check date or phone</small>'):'')+'</div>')+'</tr>';
+ }).join('');
+ return '<div class="kpi-grid">'+stat('Active subscriptions',active)+stat('Confirmed outstanding',money(outstanding))+
+  stat('Overdue subscriptions',overdue)+stat('Renewals in 7 days',upcoming)+'</div>'+
+  '<p class="stream-note" role="status">'+rows.length+' of '+data.subscriptions.length+' subscriptions · Totals reflect filters. Seven days includes today.</p>'+
+  '<section class="card table-card"><div class="table-scroll"><table class="data-table"><thead><tr>'+
+  ['Customer','Service / plan','Status','Due date','Price','Last paid','Actions'].map(v=>'<th>'+v+'</th>').join('')+
+  '</tr></thead><tbody>'+ (table||'<tr><td colspan="7" class="empty">No matches. Try clearing the filters.</td></tr>')+'</tbody></table></div></section>';
+}
+function streamControls(data,f){
+ const services=new Map(data.subscriptions.map(s=>[serviceKey(s),String(s.service).trim()]));
+ if(!services.has(f.service))f.service='';
+ const select=(key,title,items)=>'<label class="field">'+title+'<select name="'+key+'">'+items.map(([keyValue,label])=>
+  '<option value="'+esc(keyValue)+'"'+(keyValue===f[key]?' selected':'')+'>'+esc(label)+'</option>').join('')+'</select></label>';
+ return '<div class="stream-filters"><label class="field">Search<input type="search" name="search" placeholder="Name, phone, service or plan" value="'+esc(f.search)+'"></label>'+
+  select('service','Service',[['','All services'],...[...services].sort((a,b)=>a[0].localeCompare(b[0]))])+
+  select('payment','Payment',[['','All payments'],...['Paid','Owing','Overdue','Review'].map(v=>[v,v])])+
+  select('lifecycle','Subscription',[['','All accounts'],['active','Active'],['inactive','Inactive'],['archived','Archived']])+
+  select('date','Due date',[['','Any date'],['past','Past dates'],['today','Today'],['week','Next 7 days'],['missing','Missing date']])+
+  select('order','Sort by',[['latest','Latest update'],['due','Due date'],['name','Customer A–Z']])+
+  '<button class="outline" type="button" data-clear>Clear filters</button></div>';
+}
+function mountStreaming(root,data){
+ root.innerHTML=(data.readOnly?'<div class="notice">Preview only. Changes to customer records and payments are disabled.</div>':'')+'<div class="stream-links"><a href="/admin/streaming-reminders.html?view=customers">Manage reminders &amp; accounts</a>'+
+  '<a href="/admin/streaming-reminders.html">Netflix provider dates</a></div>'+
+  '<div id="stream-controls"></div><div id="stream-results"></div>'+
+  '<p class="stream-note">Paid requires a verified renewal. Use Edit to confirm a balance. Review means payment needs checking. A past date alone does not count as a debt.</p>';
+ const controls=root.querySelector('#stream-controls'),results=root.querySelector('#stream-results');
+ const refresh=()=>{results.innerHTML=streamResults(data,streamFilters)};
+ const reset=()=>{controls.innerHTML=streamControls(data,streamFilters);refresh()};
+ controls.oninput=e=>{if(e.target.name==='search'){streamFilters.search=e.target.value;refresh()}};
+ controls.onchange=e=>{if(e.target.tagName==='SELECT'){streamFilters[e.target.name]=e.target.value;refresh()}};
+ controls.onclick=e=>{if(e.target.hasAttribute('data-clear')){streamFilters=streamDefaults();reset()}};
+ reset();
+}
+function renderStreamingDashboard(){
+ return '<div class="stream-dashboard" id="stream-dashboard"><p role="status">Checking renewals and payments…</p></div>';
+}
+async function loadStreamingDashboard(){
+ const root=$('stream-dashboard'),request=++streamRequest;
+ try{
+  const r=await fetch('/.netlify/functions/henry-streaming-reminders?action=overview',{cache:'no-store',credentials:'same-origin'});
+  if(request!==streamRequest||!root.isConnected)return;
+  if(r.status===401){show('login');return}
+  if(!r.ok)throw Error();
+  const data=await r.json();
+  if(root.isConnected&&request===streamRequest)mountStreaming(root,data);
+ }catch{
+  if(root.isConnected&&request===streamRequest){
+   root.innerHTML='<p role="alert">Could not check payment records. <button class="outline">Try again</button></p>';
+   root.querySelector('button').onclick=loadStreamingDashboard;
+  }
+ }
+}
 function renderTable(type){const s=schemas[type],all=list(type),q=state.search.toLowerCase(),items=q?all.filter(r=>JSON.stringify(r).toLowerCase().includes(q)):all;const rows=items.map(r=>`<tr>${s.columns.map(([k])=>`<td>${displayValue(type,k,type==='invoices'&&k==='status'?invoiceDisplayStatus(r):k==='subscriberCount'?r.name:r[k])}</td>`).join('')}<td><div class="row-actions">${type==='invoices'?invoiceActions(r):r.whatsapp?`<button class="table-btn" data-whatsapp="${esc(r.id)}">WhatsApp</button>`:''}<button class="table-btn" data-edit="${esc(r.id)}">Edit</button><button class="table-btn danger" data-delete="${esc(r.id)}">Delete</button></div></td></tr>`).join('');const related=type==='invoices'?'Generate invoices as drafts. Prepare WhatsApp to set a five-day deadline; download and attach the PDF in WhatsApp, then confirm sent. Restore unsent legacy factory invoices before dispatch.':type==='streaming'?'NETFLIX RENEWAL PLANNER: use AMC Account Updates for your provider payment dates, or Customer Payment Reminders for customer due dates. Open /admin/streaming-reminders.html.':type==='payments'?'Verified collections are summarized on the Overview. Review actual payment references here; do not duplicate entries.':' ';return `<div class="notice">${esc(related)}${type==='invoices'?` <a class="table-btn" href="/admin/invoice-factory-preview.html">Invoice design &amp; promotions</a>`:''}${type==='invoices'&&all.some(legacyUnsent)?` <button class="table-btn" id="invoice-reset-today">Restore today\'s unsent invoices</button>`:''} </div><div class="toolbar"><div class="search-wrap"><input id="table-search" class="searchbox" placeholder="Search ${esc(s.title.toLowerCase())}…" value="${esc(state.search)}"><span class="cell-muted">${items.length} record${items.length===1?'':'s'}</span></div></div><section class="card table-card"><div class="table-scroll"><table class="data-table"><thead><tr>${s.columns.map(c=>`<th>${esc(c[1])}</th>`).join('')}<th>Actions</th></tr></thead><tbody>${rows||`<tr><td colspan="${s.columns.length+1}"><div class="empty"><strong>No ${esc(s.title.toLowerCase())} yet.</strong>Use “New record” to add the first one.</div></td></tr>`}</tbody></table></div></section>`}
 function renderServiceCatalog(){
  const catalog=list('streaming_services'),subscriptions=list('streaming');
@@ -174,7 +285,7 @@ async function fillFinanceSnapshot(){
  }
 }
 
-function render(){if(!$('dashboard')||$('dashboard').classList.contains('hidden'))return;const s=schemas[state.view];$('section-kicker').textContent=state.view==='dashboard'?'OWNER OVERVIEW':state.view==='mailboxes'?'INSTANT MAILBOX REGISTRY':state.view==='backup'?'DATA SAFETY':s?.kicker||'AMC SHOPPING';$('section-title').textContent=state.view==='dashboard'?'AMC Shopping Command Center':state.view==='mailboxes'?'Mailboxes':state.view==='backup'?'Backup Center':s?.title||'AMC Shopping';$('new-record').classList.toggle('hidden',!s);$('new-record').textContent=s?`+ New ${s.singular.toLowerCase()}`:'+ New record';$('content').innerHTML=state.view==='dashboard'?renderDashboard():state.view==='mailboxes'?renderMailboxes():state.view==='backup'?renderBackup():state.view==='streaming_services'?renderServiceCatalog():renderTable(state.view);bindViewEvents();if(state.view==='dashboard')void fillFinanceSnapshot()}
+function render(){if(!$('dashboard')||$('dashboard').classList.contains('hidden'))return;const s=schemas[state.view];$('section-kicker').textContent=state.view==='dashboard'?'OWNER OVERVIEW':state.view==='mailboxes'?'INSTANT MAILBOX REGISTRY':state.view==='backup'?'DATA SAFETY':s?.kicker||'AMC SHOPPING';$('section-title').textContent=state.view==='dashboard'?'AMC Shopping Command Center':state.view==='mailboxes'?'Mailboxes':state.view==='backup'?'Backup Center':s?.title||'AMC Shopping';$('new-record').classList.toggle('hidden',!s);$('new-record').textContent=s?`+ New ${s.singular.toLowerCase()}`:'+ New record';$('content').innerHTML=state.view==='dashboard'?renderDashboard():state.view==='mailboxes'?renderMailboxes():state.view==='backup'?renderBackup():state.view==='streaming_services'?renderServiceCatalog():state.view==='streaming'?renderStreamingDashboard():renderTable(state.view);bindViewEvents();if(state.view==='streaming')void loadStreamingDashboard();if(state.view==='dashboard')void fillFinanceSnapshot()}
 
 function makeDefault(type,key){if(type==='invoices'&&key==='dueDate')return window.HenryInvoicePDF.dayPlus(today());if(type==='invoices'&&key==='invoiceNo')return `INV${String(list('invoices').length+1).padStart(4,'0')}`;if(['paymentDate','date'].includes(key))return today();if(key==='status')return ({customers:'active',packages:'warehouse',deliveries:'awaiting_review',invoices:'draft',payments:'pending',streaming:'active',inquiries:'new',tasks:'pending',announcements:'draft',expenses:'planned'})[type]||'';if(type==='streaming_services'&&key==='status')return 'planned';if(type==='deliveries'&&key==='paymentStatus')return 'not_confirmed';if(type==='deliveries'&&key==='source')return 'manual';if(type==='customers'&&key==='source')return 'manual';if(type==='tasks'&&key==='priority')return 'normal';return ''}
 function openModal(type,item=null,prefill={}){const s=schemas[type];if(!s)return;state.editing={type,id:item?.id||null};$('modal-title').textContent=item?`Edit ${s.singular}`:`New ${s.singular}`;$('form-fields').innerHTML=s.fields.map(([key,label,kind='text',extra])=>{const options=kind==='select'?extra:null,full=kind==='textarea'||extra==='full';const val=item?.[key]??prefill[key]??makeDefault(type,key);let control;if(kind==='select')control=`<select name="${key}">${options.map(o=>`<option value="${esc(o)}" ${String(val)===String(o)?'selected':''}>${esc(String(o).replaceAll('_',' '))}</option>`).join('')}</select>`;else if(kind==='textarea')control=`<textarea name="${key}">${esc(val)}</textarea>`;else if(kind==='service'){const names=['Netflix',...list('streaming_services').map(r=>r.name),...list('streaming').map(r=>r.service)].map(v=>String(v||'').trim()).filter(Boolean);const unique=[...new Map(names.map(v=>[v.toLowerCase(),v])).values()];control=`<input name="service" type="text" list="henry-service-choices" maxlength="80" required placeholder="Type Netflix or any new service" value="${esc(val)}"><datalist id="henry-service-choices">${unique.map(v=>`<option value="${esc(v)}"></option>`).join('')}</datalist>`}else control=`<input name="${key}" type="${kind}" value="${esc(val)}" ${kind==='number'?'step="0.01"':''}>`;return `<label class="field ${full?'full':''}"><span>${esc(label)}</span>${control}</label>`}).join('');$('modal').classList.remove('hidden');setTimeout(()=>$('record-form').querySelector('input,select,textarea')?.focus(),30)}
@@ -190,7 +301,7 @@ function downloadBackup(){const blob=new Blob([JSON.stringify(state.data,null,2)
 function bindViewEvents(){document.querySelectorAll('[data-invoice-pdf]').forEach(b=>b.onclick=()=>invoicePDF(b.dataset.invoicePdf));document.querySelectorAll('[data-invoice-prepare]').forEach(b=>b.onclick=()=>invoiceDispatch(b.dataset.invoicePrepare,'prepare'));document.querySelectorAll('[data-invoice-reset]').forEach(b=>b.onclick=()=>invoiceDispatch(b.dataset.invoiceReset,'reset'));document.querySelectorAll('[data-invoice-confirm]').forEach(b=>b.onclick=()=>invoiceDispatch(b.dataset.invoiceConfirm,'confirm'));document.querySelectorAll('[data-invoice-send]').forEach(b=>b.onclick=()=>invoiceSend(b.dataset.invoiceSend));if($('invoice-reset-today'))$('invoice-reset-today').onclick=resetTodayInvoices;document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>setView(b.dataset.go));document.querySelectorAll('[data-new]').forEach(b=>b.onclick=()=>openModal(b.dataset.new));const search=$('table-search');if(search)search.oninput=e=>{state.search=e.target.value;render()};document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>openModal(state.view,list(state.view).find(x=>x.id===b.dataset.edit)));document.querySelectorAll('[data-delete]').forEach(b=>b.onclick=()=>deleteRecord(state.view,b.dataset.delete));document.querySelectorAll('[data-whatsapp]').forEach(b=>b.onclick=()=>whatsAppRecord(state.view,b.dataset.whatsapp));document.querySelectorAll('[data-mailbox-customer]').forEach(b=>b.onclick=()=>mailboxToCustomer(b.dataset.mailboxCustomer));document.querySelectorAll('[data-catalog-setup]').forEach(b=>b.onclick=()=>{setView('streaming_services');openModal('streaming_services',null,{name:b.dataset.catalogSetup,status:'planned',notes:'Not configured yet. Review plan availability before publishing.'})});if($('download-backup'))$('download-backup').onclick=downloadBackup;if($('refresh-backup'))$('refresh-backup').onclick=()=>loadData(true)}
 
 $('login-form').addEventListener('submit',async e=>{e.preventDefault();authStatus('Checking credentials…');$('sign-in').disabled=true;try{const r=await authApi('login','POST',{email:$('email').value,password:$('password').value});$('password').value='';if(!r.ok){authStatus(r.data.error||'Unable to sign in');return}authStatus('');show('dashboard');$('owner-name').textContent='Signed in as ahdesignai@gmail.com';await loadData()}catch{authStatus('Unable to sign in')}finally{$('sign-in').disabled=false}});
-$('logout').addEventListener('click',async()=>{await authApi('logout','POST');state.data={};show('login')});
+$('logout').addEventListener('click',async()=>{await authApi('logout','POST');state.data={};streamRequest++;streamFilters=streamDefaults();$('content').replaceChildren();show('login')});
 $('refresh').addEventListener('click',()=>loadData(true));
 $('new-record').addEventListener('click',()=>{if(schemas[state.view])openModal(state.view)});
 $('record-form').addEventListener('submit',saveRecord);
@@ -199,4 +310,6 @@ $('menu-toggle').addEventListener('click',()=>document.querySelector('.sidebar')
 document.querySelectorAll('.nav-item').forEach(b=>b.addEventListener('click',()=>{setView(b.dataset.view);if(b.hasAttribute('data-academy-shortcut')){state.search='Academy Enrollment';render()}}));
 
 async function boot(){try{const r=await authApi('session');if(r.status===503){const detail=document.querySelector('#setup .muted');if(detail&&Array.isArray(r.data.missing)&&r.data.missing.length)detail.textContent='Netlify is not exposing these required runtime settings yet: '+r.data.missing.join(', ')+'. Check Functions/Runtime scope and redeploy.';show('setup');return}if(r.ok&&r.data.authenticated){show('dashboard');$('owner-name').textContent='Signed in as ahdesignai@gmail.com';await loadData();return}show('login')}catch{show('setup')}}
+if(location.hash==='#streaming')setView('streaming');
+window.addEventListener('pageshow',event=>{if(event.persisted&&state.view==='streaming')void loadData()});
 boot();

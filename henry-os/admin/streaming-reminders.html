@@ -5,12 +5,13 @@
 <title>HENRY OS — Bulk Streaming Renewal Reminders</title>
 <link rel="stylesheet" href="/admin/streaming-reminders.css?v=20261109n">
 </head><body><div class="shell">
-<header class="head"><a href="/admin/" class="back">← HENRY OS</a><div class="brand">HENRY <em>OS</em><small>STREAMING RENEWALS & ACCOUNT UPDATES</small></div><button id="reload" class="light" type="button">Refresh</button></header>
+<header class="head"><a href="/admin/#streaming" class="back">← Streaming</a><div class="brand">HENRY <em>OS</em><small>STREAMING RENEWALS & ACCOUNT UPDATES</small></div><button id="reload" class="light" type="button">Refresh</button></header>
 <main>
 <div class="hero"><small>AMC SHOPPING · PRIVATE OWNER WORKSPACE · BULK DATE FILTERS</small><h1>Netflix renewals. <span>Know what to update next.</span></h1><p>See your next seven days of Netflix provider payments and account updates, plus the existing customer payment reminder queue. Both dates come from your imported Netflix records.</p></div>
 <section id="sign-in" class="panel hidden" role="alert"><strong>Owner sign-in required.</strong><p>Sign in to HENRY OS and reopen this page.</p><a href="/admin/">Open sign-in →</a></section>
 <section id="loading" class="panel" aria-live="polite">Loading existing streaming renewal dates…</section>
 <div id="workspace" class="hidden">
+<p id="preview-mode" class="panel hidden">Read-only preview. Changes cannot be saved. Review message drafts here without sending them.</p>
 <div class="planner-switch" role="group" aria-label="Choose reminder or account-update view">
  <button id="show-accounts" type="button" class="planner-switch-button active" aria-pressed="true">AMC Account Updates</button>
  <button id="show-customers" type="button" class="planner-switch-button" aria-pressed="false">Customer Payment Reminders</button>

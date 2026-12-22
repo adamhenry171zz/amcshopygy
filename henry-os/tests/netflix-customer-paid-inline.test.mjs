@@ -120,3 +120,20 @@ test('sent reminder is not treated as payment; row always offers Record Paid',()
  assert.doesNotThrow(()=>new Function(browser));
  assert.doesNotThrow(()=>new Function(apiSource.replace(/^import .*$/gm,'').replace('export default async','const handler=async')));
 });
+
+test('confirmed balance and payment apply only to the selected service for a shared customer',async()=>{
+ const h=harness(),store=h.getStore('henry-amc'),first=account();
+ const second={...first,id:'prime-121',service:'Prime Video',notes:'',dueDate:offset(today(),-2)};
+ for(const row of [first,second])await store.setJSON('streaming/'+row.id,row);
+ const row=async()=> (await h.call()).data.subscriptions.find(s=>s.id===second.id);
+ const edit={...second,subscriptionId:second.id,expectedDueDate:second.dueDate,revision:'',confirmOwing:true};
+ assert.equal((await row()).owingConfirmed,false);
+ assert.equal((await h.call('edit_customer',edit,'deploy-preview')).status,403);
+ assert.equal((await h.call('edit_customer',edit)).status,200);
+ assert.equal((await row()).owingConfirmed,true);
+ assert.equal((await h.call('record_customer_paid',verifiedPayment(second))).status,201);
+ assert.equal((await row()).owingConfirmed,false);
+ assert.equal((await row()).lastPayment.nextDueDate,verifiedPayment(second).nextDueDate);
+ assert.deepEqual(await store.get('streaming/'+first.id),first);
+ assert.equal((await h.call()).data.subscriptions.find(s=>s.id===first.id).lastPayment,null);
+});

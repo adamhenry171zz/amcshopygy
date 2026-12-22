@@ -107,6 +107,7 @@ function filteredRows(){
 function labelFor(s){
  if(s.customerStatus==='archived')return 'Archived';
  if(s.customerStatus==='inactive')return s.archiveSuggested?'Archive suggested':'Inactive';
+ if(s.owingConfirmed)return s.dueDate<state.data.today?'Overdue':'Owing';
  if(s.lastPayment&&s.lastPayment.nextDueDate===s.dueDate&&s.dueDate>plusDays(state.data.today,6))return 'Paid ✓';
  if(currentStageLog(s))return 'Sent ✓';
  if(cycleLog(s))return 'Reminded earlier';
@@ -247,7 +248,7 @@ function renderList(){
 }
 function renderCustomerDetailsEditor(s){
  const head=$('customer-payment-heading'),caption=$('customer-payment-caption'),body=$('customer-payment-body');
- head.textContent='Edit Customer — '+s.customer;
+ head.textContent='Edit Customer — '+s.customer+' · '+s.service;
  caption.textContent='Update details or correct the customer renewal date. This does NOT record a payment or change AMC’s Netflix provider payment date.';
  body.innerHTML='<form id="customer-edit-form" class="form customer-paid-form">'+
   '<div class="payment-form-grid">'+
@@ -259,8 +260,13 @@ function renderCustomerDetailsEditor(s){
    '<label>Customer renewal due date<input name="dueDate" type="date" value="'+esc(s.dueDate||'')+'" '+
     (isDate(s.dueDate)?'required':'')+'></label>'+
    '</div>'+
+   (s.customerStatus==='active'?'<label class="checkbox"><input type="checkbox" name="owing" '+(s.owingConfirmed?'checked':'')+'> I confirmed the full price above is outstanding for this renewal date.</label>':'')+
    '<p class="muted">Correct missing dates here. Saving will update this customer only; no payment is added to funds collected. If the customer already paid and that money is already recorded elsewhere, use this date edit rather than recording another payment.</p>'+
    '<button type="submit" class="primary" '+(state.working?'disabled':'')+'>Save Customer Details</button></form>';
+ const form=$('customer-edit-form');
+ for(const key of ['amount','dueDate'])form.elements[key].addEventListener('input',()=>{
+  if(form.elements.owing)form.elements.owing.checked=false;
+ });
  $('customer-edit-form').addEventListener('submit',async event=>{
   event.preventDefault();
   if(state.working)return;
@@ -271,7 +277,8 @@ function renderCustomerDetailsEditor(s){
   try{
    const result=await api('edit_customer','POST',{
     subscriptionId:s.id,expectedDueDate:s.dueDate,revision:s.revision||'',
-    customer:data.customer,whatsapp:data.whatsapp,plan:data.plan,amount:data.amount,dueDate:data.dueDate
+    customer:data.customer,whatsapp:data.whatsapp,plan:data.plan,amount:data.amount,dueDate:data.dueDate,
+    confirmOwing:s.customerStatus==='active'?data.owing==='on':undefined
    });
    state.paidEditingId='';state.editorMode='payment';
    state.dateFilter='all';state.statusFilter='all';
@@ -289,7 +296,7 @@ function renderPaymentEditor(){
  }
  panel.classList.remove('hidden');
  if(state.editorMode==='details'){renderCustomerDetailsEditor(s);return}
- $('customer-payment-heading').textContent='Record Paid — '+s.customer;
+ $('customer-payment-heading').textContent='Record Paid — '+s.customer+' · '+s.service+' · '+s.plan;
  $('customer-payment-caption').textContent='Current renewal: '+dateLabel(s.dueDate)+
   (isDate(s.dueDate)?' · Confirm the actual deposit and next renewal date.':' · No previous date is on file. Enter the next real renewal date below.');
  body.innerHTML='<form id="customer-paid-form" class="form customer-paid-form">'+
@@ -319,14 +326,14 @@ function renderPaymentEditor(){
   e.preventDefault();if(state.working)return;
   const data=Object.fromEntries(new FormData(e.currentTarget).entries());
   if(data.confirmedReceived!=='on'){flash('Confirm the actual payment received first.',true);return}
-  if(!confirm('Confirm payment from '+s.customer+' was received and verified?\\n\\n'+
+  if(!confirm('Confirm payment from '+s.customer+' for '+s.service+' was received and verified?\\n\\n'+
     'This records GYD '+data.amountGyd+' as collected and changes the next customer due date to '+data.nextDueDate+'.'))return;
   state.working=true;
   const submit=$('customer-paid-form button[type=submit]');
   if(submit)submit.disabled=true;
   try{
    await api('record_customer_paid','POST',{
-    subscriptionId:s.id,previousDueDate:s.dueDate,nextDueDate:data.nextDueDate,
+    subscriptionId:s.id,revision:s.revision||'',previousDueDate:s.dueDate,nextDueDate:data.nextDueDate,
     amountGyd:data.amountGyd,receivedDate:data.receivedDate,method:data.method,
     reference:data.reference,historical:data.historical==='on',
     notes:data.notes||'',confirmedReceived:true
@@ -501,6 +508,26 @@ function render(){
  if(!state.data)return;
  renderFilters();renderStats();renderList();renderQueue();renderPaymentEditor();
 }
+function openDashboardAction(){
+ if(new URLSearchParams(location.search).get('view')!=='customers')return;
+ const link=new URLSearchParams(location.hash.slice(1));
+ const id=link.get('id'),mode=link.get('mode');
+ state.service='*';state.dateFilter='all';state.statusFilter='all';
+ if(!id)return;
+ const s=getCustomer(id);
+ if(!s||link.get('revision')!==(s.revision||'')){
+  flash('Subscription changed. Reopen it from Streaming.',true);return;
+ }
+ state.lifecycleFilter=s.customerStatus;
+ state.service=s.service;state.search=s.customer;
+ if(mode==='reminder'){
+  if(!canPrepare(s)){flash('Review this reminder, date and phone before preparing WhatsApp.',true);return}
+  state.selected=new Set([s.id]);buildQueue();
+ }else if(mode==='details'||(mode==='payment'&&s.customerStatus==='active')){
+  state.paidEditingId=id;state.editorMode=mode;
+ }else return;
+ requestAnimationFrame(()=>$(mode==='reminder'?'queue-title':'customer-payment-panel')?.scrollIntoView({block:'start'}));
+}
 async function refresh(){
  $('loading').classList.remove('hidden');
  try{
@@ -509,9 +536,13 @@ async function refresh(){
   $('sign-in').classList.add('hidden');
   const firstLoad=!state.data;
   state.data=await api('overview');
+  if(state.data.readOnly||isPreview){
+   const banner=$('preview-mode');
+   if(banner)banner.classList.remove('hidden');
+  }
   state.selected=new Set([...state.selected].filter(id=>state.data.subscriptions.some(s=>s.id===id)));
   $('workspace').classList.remove('hidden');
-  if(firstLoad){state.specific=state.data.today;state.from=state.data.today;state.to=state.data.today;fillSettings()}
+  if(firstLoad){state.specific=state.data.today;state.from=state.data.today;state.to=state.data.today;fillSettings();openDashboardAction()}
   render();
  }catch(err){flash(err.message||'Failed to refresh reminder data.',true)}
  finally{$('loading').classList.add('hidden')}

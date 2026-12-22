@@ -83,7 +83,7 @@ test('owner can record verified early cash even when prior customer due date is 
 test('date corrections cannot fabricate payment and a missing date never disables edit or paid actions',()=>{
  assert.ok(browser.includes('data-edit-customer'));
  assert.ok(browser.includes('function renderCustomerDetailsEditor(s)'));
- assert.ok(browser.includes("const canRecord=s.category!=='inactive'"));
+ assert.ok(browser.includes("const canRecord=s.customerStatus==='active'"));
  assert.ok(browser.includes('Confirm Paid &amp; Update Renewal'));
  assert.ok(page.indexOf('id="customer-list"')<page.indexOf('id="customer-payment-panel"'));
  assert.ok(page.indexOf('id="customer-payment-panel"')<page.indexOf('id="queue-title"'));
