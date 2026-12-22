@@ -136,8 +136,9 @@ export default async (req,context)=>{
   const today=day();
   if(action==='overview'&&req.method==='GET'){
     const [subscriptions,logs,settings,accountStates,financeReceipts]=await Promise.all([
-      readAll(source,'streaming/'),readAll(store,'logs/'),store.get('settings/templates',{type:'json'}).catch(()=>null),readAll(store,'account-updates/'),readAll(getStore('henry-finance-phase1'),'finance/receipts/').catch(()=>[])
+      readStrict(source,'streaming/').catch(()=>null),readStrict(store,'logs/').catch(()=>null),store.get('settings/templates',{type:'json'}).catch(()=>null),readAll(store,'account-updates/'),readStrict(getStore('henry-finance-phase1'),'finance/receipts/').catch(()=>null)
     ]);
+    if([subscriptions,logs,financeReceipts].some(rows=>!rows||rows.some(p=>!p)))return json({error:'Could not verify streaming records. Refresh and try again.'},503);
     const paidBySub=new Map();
     for(const payment of financeReceipts){
       if(!payment||payment.status!=='verified'||payment.relatedType!=='streaming'||payment.applied!==true||!payment.streamingId)continue;
@@ -153,6 +154,7 @@ export default async (req,context)=>{
       return {id:s.id,customer:s.customer||'',whatsapp:s.whatsapp||'',service:s.service||'Netflix',
         plan:s.plan||'',amount:s.amount||'',dueDate,status:s.status||'',category,stage,
         revision:s.updatedAt||s.createdAt||'',...state,
+        owingConfirmed:!!(dueDate&&s.owingDueDate===dueDate&&validatedMoney(s.amount)&&s.owingAmount===validatedMoney(s.amount)),
         lastPayment:(paidBySub.get(s.id)?.source==='reminder_inline_customer_paid')?{
           paidOn:paidBySub.get(s.id).receivedDate,amount:paidBySub.get(s.id).amountGyd,
           previousDueDate:paidBySub.get(s.id).previousDueDate,
@@ -172,7 +174,7 @@ export default async (req,context)=>{
       conflicts:accountUpdates.filter(a=>a.dateIntegrity==='conflict').length,
       invalid:accountUpdates.filter(a=>a.dateIntegrity==='invalid').length
     };
-    return json({today,subscriptions:rows,accountUpdates,dateAudit,
+    return json({today,readOnly:context?.deploy?.context!=='production',subscriptions:rows,accountUpdates,dateAudit,
       logs:logs.map(l=>({id:l.id,subscriptionId:l.subscriptionId,dueDate:l.dueDate,stage:l.stage,sentAt:l.sentAt,marketingConsentConfirmed:!!l.marketingConsentConfirmed})),
       settings:{...settingsDefault,...(settings||{})}});
   }
@@ -249,7 +251,17 @@ export default async (req,context)=>{
     const now=new Date().toISOString();
     const changed={...current,customer,plan,whatsapp,amount:amount||'',
       dueDate:dueDate||'',updatedAt:now};
-    const changeFields=['customer','plan','whatsapp','amount','dueDate']
+    // A balance is confirmed for exactly one renewal and amount.
+    if(input.confirmOwing===true&&(!dueDate||!amount||lifecycle(current,today).customerStatus!=='active'))
+      return json({error:'Confirm a price and renewal date for an active subscription first.'},400);
+    if(input.confirmOwing===true){
+      changed.owingDueDate=dueDate;
+      changed.owingAmount=amount;
+    }else if(input.confirmOwing===false||expected!==dueDate||validatedMoney(current.amount)!==amount){
+      delete changed.owingDueDate;
+      delete changed.owingAmount;
+    }
+    const changeFields=['customer','plan','whatsapp','amount','dueDate','owingDueDate','owingAmount']
       .filter(k=>String(current[k]||'')!==String(changed[k]||''));
     if(!changeFields.length)return json({changed:false,subscriptionId:id},200);
     await source.setJSON('streaming/'+id,changed);
@@ -303,6 +315,8 @@ export default async (req,context)=>{
       matches[0].status==='verified'&&!matches[0].applied;
     if(oldMatches.length||matches.length&&!resumable)
       return json({error:'This payment reference already exists in HENRY OS. Check the existing verified record; it was not counted again.'},409);
+    if(!resumable&&input.revision!==undefined&&String(input.revision)!==String(s.updatedAt||s.createdAt||''))
+      return json({error:'Subscription changed. Review it before recording a payment.'},409);
     const currentDue=isoDate(s.dueDate);
     if(currentDue!==previousDueDate&&!(resumable&&currentDue===nextDueDate))
       return json({error:'This customer’s renewal date has changed. Refresh before confirming payment.'},409);
@@ -320,8 +334,13 @@ export default async (req,context)=>{
     if(!resumable)await finance.setJSON(receiptKey,receipt);
     // Preserve all unrelated imported fields including provider date in notes.
     // Record the future customer due date only; provider account date is separate.
-    if(currentDue===previousDueDate)
-      await source.setJSON(streamKey,{...s,dueDate:nextDueDate,updatedAt:now});
+    if(currentDue===previousDueDate){
+      const renewed={...s,dueDate:nextDueDate,updatedAt:now};
+      delete renewed.owingDueDate;
+      delete renewed.owingAmount;
+      if(['due','overdue'].includes(s.status))renewed.status='active';
+      await source.setJSON(streamKey,renewed);
+    }
     await finance.setJSON(receiptKey,{...receipt,applied:true,appliedAt:now,updatedAt:now});
     return json({success:true,subscriptionId,previousDueDate,nextDueDate,receivedDate,amountGyd:amt},201);
   }
